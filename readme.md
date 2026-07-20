@@ -1,5 +1,5 @@
 # 🤖 J.A.R.V.I.S. — Jarvis & Agata
-### Ultimate Personal AI Assistant — By BLACK0DEV
+### Ultimate Personal AI Assistant — By Jero
 
 A real-time voice AI assistant with dual personalities: **Jarvis** (technical, system control, programming) and **Agata** (design, documents, presentations). Can hear, see, understand, and control your computer on Windows, macOS, and Linux. Local execution. Zero subscriptions.
 
@@ -186,5 +186,5 @@ Licensed under **[Creative Commons BY-NC 4.0](https://creativecommons.org/licens
 
 ## 👤 Connect with the Creator
 
-Engineered by **BLACK0DEV** — building a real-world JARVIS-style assistant.
+Engineered by **Jero** — building a real-world JARVIS-style assistant.
 ⭐ **Star the repository to support the journey.**
