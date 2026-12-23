@@ -12,7 +12,9 @@ except ImportError:
 from PIL import Image
 from io import BytesIO
 
-TEMP_IMAGES = Path(r"C:\Users\ASUS\OneDrive\Documenti") / "temp_images"
+from core.document_paths import document_folder
+
+TEMP_IMAGES = document_folder() / "temp_images"
 
 PPTX_SUPPORTED = {"BMP", "GIF", "JPEG", "PNG", "TIFF", "WMF"}
 

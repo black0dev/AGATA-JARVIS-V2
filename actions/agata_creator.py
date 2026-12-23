@@ -9,13 +9,19 @@ from pathlib import Path
 
 import requests
 
-OPENCODE_API_KEY = "sk-6uTKF9DpKWQ8yxQoVi8b6hMSvfwjjBtibv786RgzWohnad0z9sdGV9fnKjTwJTNS"
+from core.document_paths import document_folder
+from agent.documents import run_project
+from actions.document_images import DocumentImages
+
+OPENCODE_API_KEY = os.getenv("OPENCODE_API_KEY")
 OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
 OPENCODE_MODEL = "nemotron-3-super-free"
 OPENCODE_FALLBACK_MODEL = "deepseek-v4-flash-free"
 
-DESKTOP = Path.home() / "Desktop"
-AGATA_FOLDER = Path(r"C:\Users\ASUS\OneDrive\Documenti")
+AGATA_FOLDER = document_folder()
+
+def safe_name(title):
+    return re.sub(r"[^\w.-]+", "_", title)[:60]
 
 
 def _ensure_folder():
@@ -23,6 +29,8 @@ def _ensure_folder():
 
 
 def _call_opencode(prompt: str, max_tokens: int = 4000) -> str:
+    if not OPENCODE_API_KEY:
+        return "[OpenCode] Sin clave"
     last_error = ""
     for model in [OPENCODE_MODEL, OPENCODE_FALLBACK_MODEL]:
         headers = {
@@ -59,7 +67,7 @@ def _call_opencode(prompt: str, max_tokens: int = 4000) -> str:
             )
             if r.status_code == 200:
                 msg = r.json()["choices"][0]["message"]
-                content = msg.get("content", "") or msg.get("reasoning_content", "")
+                content = msg.get("content", "")
                 if content and len(content.strip()) > 20:
                     return content
                 last_error = f"[OpenCode] Model {model} returned empty content"
@@ -87,14 +95,14 @@ def _call_ollama(prompt: str, max_tokens: int = 4000) -> str:
         )
         if r.status_code == 200:
             data = r.json()
-            content = data.get("response", "") or data.get("thinking", "") or data.get("message", {}).get("content", "")
+            content = data.get("response", "") or data.get("message", {}).get("content", "")
             return content
         return f"[Ollama Error {r.status_code}]: {r.text[:300]}"
     except Exception as e:
         return f"[Ollama Connection Error]: {str(e)[:200]}"
 
 
-def _call_gemini_fast(prompt: str, api_key: str) -> str:
+def _call_gemini_fast(prompt: str) -> str:
     from core.config import gemini_generate
     from core.ai_providers import generate_gemini_cli
     try:
@@ -103,10 +111,20 @@ def _call_gemini_fast(prompt: str, api_key: str) -> str:
             return cli_result
     except Exception:
         pass
-    try:
-        return gemini_generate(prompt, model="gemini-2.0-flash", max_tokens=2000)
-    except Exception as e:
-        return f"[Gemini Fast Error]: {str(e)[:200]}"
+    for model in ("gemini-3.1-flash-lite", "gemini-3.5-flash"):
+        try:
+            result = gemini_generate(prompt, model=model, max_tokens=4000)
+            if result and result.strip():
+                return result
+            reason = "respuesta vacía"
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            reason = {404: "modelo no disponible", 429: "cuota agotada",
+                      403: "acceso denegado", 400: "petición o clave inválida"}.get(
+                          code, type(exc).__name__)
+            if code not in (404, 429, 503):
+                break
+    return f"[Gemini] {model}: {reason}"
 
 
 # ─── COLOR PALETTES ────────────────────────────────────────────────────
@@ -139,7 +157,7 @@ PALETTES = {
 }
 
 
-def _design_word(content: str, title: str, palette: str, player=None, speak=None) -> str:
+def _design_word(content: str, title: str, palette: str, player=None, speak=None, images=None) -> str:
     try:
         from docx import Document
         from docx.shared import Inches, Pt, RGBColor, Cm, Emu
@@ -151,7 +169,7 @@ def _design_word(content: str, title: str, palette: str, player=None, speak=None
     except ImportError:
         raise ImportError("python-docx no esta instalado. Ejecuta: pip install python-docx")
 
-    from .utils_diseno import buscar_y_descargar_imagen
+    images = images or DocumentImages("web", player.write_log)
 
     _ensure_folder()
     pal = PALETTES.get(palette, PALETTES["elegant"])
@@ -162,86 +180,52 @@ def _design_word(content: str, title: str, palette: str, player=None, speak=None
     light_rgb = _hex_to_rgb(pal["light"])
     dark_rgb = _hex_to_rgb(pal["dark"])
 
-    filename = f"Agata_{title.replace(' ', '_')[:40]}_{uuid.uuid4().hex[:6]}.docx"
+    filename = f"Agata_{safe_name(title)}_{uuid.uuid4().hex[:6]}.docx"
     filepath = AGATA_FOLDER / filename
 
     doc = Document()
 
-    # configure default style
+    doc.core_properties.title = title
+    section = doc.sections[0]
+    section.page_width, section.page_height = Cm(21), Cm(29.7)
+    section.left_margin = section.right_margin = Cm(2.15)
+    section.top_margin = section.bottom_margin = Cm(2.1)
+    section.footer_distance = Cm(1.05)
     style = doc.styles["Normal"]
-    font = style.font
-    font.name = "Calibri"
-    font.size = Pt(11)
-    font.color.rgb = RGBColor(*text_rgb)
-    pf = style.paragraph_format
-    pf.space_after = Pt(8)
-    pf.line_spacing = 1.3
-
-    # configure heading styles
-    for i, (h_style, h_size, h_color) in enumerate([
-        ("Heading 1", 22, primary_rgb),
-        ("Heading 2", 16, secondary_rgb),
-        ("Heading 3", 13, accent_rgb),
-    ]):
-        try:
-            hs = doc.styles[h_style]
-            hs.font.size = Pt(h_size)
-            hs.font.bold = True
-            hs.font.color.rgb = RGBColor(*h_color)
-            hs.font.name = "Calibri Light"
-            hs.paragraph_format.space_before = Pt(18 if i < 2 else 12)
-            hs.paragraph_format.space_after = Pt(8)
-        except Exception:
-            pass
-
-    for section in doc.sections:
-        section.top_margin = Cm(2.5)
-        section.bottom_margin = Cm(2.5)
-        section.left_margin = Cm(2.8)
-        section.right_margin = Cm(2.8)
-
-    # ── COVER PAGE ──
-    for _ in range(5):
-        doc.add_paragraph("")
-
-    # decorative top line
-    line_p = doc.add_paragraph()
-    line_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    lr = line_p.add_run("━" * 40)
-    lr.font.color.rgb = RGBColor(*accent_rgb)
-    lr.font.size = Pt(10)
-
-    title_p = doc.add_paragraph()
-    title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    tr = title_p.add_run(title.upper())
-    tr.font.size = Pt(34)
-    tr.font.bold = True
-    tr.font.color.rgb = RGBColor(*primary_rgb)
-    tr.font.name = "Calibri Light"
-
-    subtitle_p = doc.add_paragraph()
-    subtitle_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sr = subtitle_p.add_run("Disenado por Agata  |  JARVIS Industries")
-    sr.font.size = Pt(12)
-    sr.font.color.rgb = RGBColor(*secondary_rgb)
-    sr.font.italic = True
-
-    date_p = doc.add_paragraph()
-    date_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    dr = date_p.add_run(time.strftime("%d de %B de %Y"))
-    dr.font.size = Pt(10)
-    dr.font.color.rgb = RGBColor(150, 150, 150)
-
-    # bottom decorative line
-    line_p2 = doc.add_paragraph()
-    line_p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    lr2 = line_p2.add_run("━" * 40)
-    lr2.font.color.rgb = RGBColor(*accent_rgb)
-    lr2.font.size = Pt(10)
-
-    doc.add_page_break()
+    style.font.name = "Arial"
+    style.font.size = Pt(12)
+    style.font.color.rgb = RGBColor(*text_rgb)
+    style.paragraph_format.space_after = Pt(9)
+    style.paragraph_format.line_spacing = 1.22
+    style.paragraph_format.widow_control = True
+    for name, size, ink in [
+        ("Title", 39 if len(title) < 65 else 30, (0, 0, 0)),
+        ("Heading 1", 29, primary_rgb), ("Heading 2", 22, primary_rgb),
+        ("Heading 3", 16, dark_rgb)
+    ]:
+        st = doc.styles[name]
+        st.font.name = "Georgia"
+        fonts = st.element.get_or_add_rPr().rFonts
+        for attr in ("asciiTheme", "hAnsiTheme"):
+            fonts.attrib.pop(qn("w:" + attr), None)
+        st.font.size = Pt(size)
+        st.font.bold = False
+        st.font.color.rgb = RGBColor(*ink)
+        st.paragraph_format.keep_with_next = True
+        st.paragraph_format.space_before = Pt(0 if name == "Title" else 13)
+        st.paragraph_format.space_after = Pt(10)
+        st.paragraph_format.line_spacing = 1.04
+        props = st.element.get_or_add_pPr()
+        for border in props.findall(qn("w:pBdr")):
+            props.remove(border)
+    doc.add_paragraph(title, "Title")
+    content = re.sub(r"^\s*# +[^\n]+\n?", "", content, count=1)
+    first_paragraph = True
+    page_pending = False
 
     # ── CONTENT WITH TABLES / IMAGES ──
+    if images.mode != "none" and not re.search(r"(?im)^\s*\[(?:IMAGE|IMAGEN):", content):
+        content += f"\n[IMAGE: {title}]"
     lines = content.strip().split("\n")
     i = 0
     while i < len(lines):
@@ -251,31 +235,47 @@ def _design_word(content: str, title: str, palette: str, player=None, speak=None
             continue
 
         # heading detection
-        if line.startswith("# ") or line.startswith("## ") or line.startswith("### "):
+        if line == "[PAGE]":
+            page_pending = True
+        elif line.startswith("# ") or line.startswith("## ") or line.startswith("### "):
             level = len(line) - len(line.lstrip("#"))
             heading_text = re.sub(r"^#+\s*", "", line)
             p = doc.add_paragraph()
+            if page_pending:
+                p.paragraph_format.page_break_before = True
+                page_pending = False
             p.style = doc.styles[f"Heading {min(level, 3)}"]
             run = p.add_run(heading_text)
 
         # image insertion
-        elif line.startswith("[IMAGE:") or line.startswith("[IMAGEN:"):
+        elif line.upper().startswith(("[IMAGE:", "[IMAGEN:")):
             kw_match = re.search(r"\[(?:IMAGE|IMAGEN):\s*(.+?)\]", line, re.IGNORECASE)
             if kw_match and speak:
                 pass
             if kw_match:
                 keyword = kw_match.group(1).strip()
                 player.write_log(f"[Agata] Buscando imagen: {keyword}")
-                img_path = buscar_y_descargar_imagen(keyword)
+                img_path = images(keyword)
                 if img_path:
                     try:
                         p = doc.add_paragraph()
-                        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
                         run = p.add_run()
-                        run.add_picture(img_path, width=Inches(4.5))
-                        doc.add_paragraph("")
-                    except Exception:
-                        pass
+                        from PIL import Image
+                        with Image.open(img_path) as photo:
+                            width = min(16.1, 11.0 * photo.width / photo.height)
+                        p.paragraph_format.left_indent = Cm((16.1 - width) / 2)
+                        run.add_picture(img_path, width=Cm(width))
+                        p.paragraph_format.space_before = Pt(6)
+                        p.paragraph_format.space_after = Pt(4)
+                        p.paragraph_format.line_spacing = 1.0
+                        credit = images.credits.get(img_path)
+                        if credit:
+                            p.paragraph_format.keep_with_next = True
+                            _image_credit(doc, credit, p.paragraph_format.left_indent)
+                    except Exception as exc:
+                        images.missing += 1
+                        images.report(f"Error al insertar imagen: {type(exc).__name__}")
 
         # table detection
         elif line.startswith("[TABLE]") or line.startswith("[TABLA]"):
@@ -316,56 +316,55 @@ def _design_word(content: str, title: str, palette: str, player=None, speak=None
             run.font.italic = True
             run.font.color.rgb = RGBColor(*secondary_rgb)
 
-        # separator / divider
-        elif line.startswith("---") or line.startswith("==="):
+        elif not line.startswith(("---", "===")):
             p = doc.add_paragraph()
-            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            r = p.add_run("─" * 50)
-            r.font.color.rgb = RGBColor(*accent_rgb)
-            r.font.size = Pt(8)
-
-        # regular paragraph
-        else:
-            p = doc.add_paragraph()
-            run = p.add_run(line)
-            run.font.size = Pt(11)
-            run.font.color.rgb = RGBColor(*text_rgb)
-
+            for chunk in re.split(r"(\*\*.+?\*\*)", line):
+                run = p.add_run(chunk.strip("*"))
+                run.bold = chunk.startswith("**")
+                if first_paragraph:
+                    run.font.size = Pt(15)
+                    run.font.color.rgb = RGBColor(*primary_rgb)
+            first_paragraph = False
         i += 1
 
-    # ── FOOTER WITH PAGE NUMBERS ──
-    doc.add_paragraph("")
-    p = doc.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r = p.add_run("─" * 40)
-    r.font.color.rgb = RGBColor(*accent_rgb)
-    r.font.size = Pt(8)
-
-    footer_para = doc.add_paragraph()
-    footer_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fr = footer_para.add_run("Creado con ❤ por Agata  |  JARVIS Industries")
-    fr.font.size = Pt(8)
-    fr.font.color.rgb = RGBColor(*secondary_rgb)
-    fr.font.italic = True
-
-    # add page numbers to footer
-    for section in doc.sections:
-        footer = section.footer
-        footer.is_linked_to_previous = False
-        fp = footer.paragraphs[0]
-        fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        fpr = fp.add_run()
-        fldChar1 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="begin"/>')
-        fpr._r.append(fldChar1)
-        instrText = parse_xml(f'<w:instrText {nsdecls("w")} xml:space="preserve"> PAGE </w:instrText>')
-        fpr._r.append(instrText)
-        fldChar2 = parse_xml(f'<w:fldChar {nsdecls("w")} w:fldCharType="end"/>')
-        fpr._r.append(fldChar2)
-        fpr.font.size = Pt(8)
-        fpr.font.color.rgb = RGBColor(150, 150, 150)
-
+    footer = section.footer.paragraphs[0]
+    footer.style = doc.styles["Normal"]
+    footer.paragraph_format.tab_stops.clear_all()
+    from docx.enum.text import WD_TAB_ALIGNMENT
+    footer.paragraph_format.tab_stops.add_tab_stop(Cm(16.6), WD_TAB_ALIGNMENT.RIGHT)
+    label = title if len(title) < 70 else title[:66].rstrip() + "…"
+    footer_run = footer.add_run(label + "\t")
+    footer_run.font.size = Pt(9)
+    footer_run.font.color.rgb = RGBColor(*primary_rgb)
+    footer._p.append(parse_xml(f'<w:fldSimple {nsdecls("w")} w:instr="PAGE"/>'))
     doc.save(str(filepath))
     return str(filepath)
+
+
+def _image_credit(doc, credit, indent):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.shared import Pt, RGBColor
+
+    p = doc.add_paragraph()
+    p.paragraph_format.left_indent = indent
+    parts = credit.replace("none (Landsat)", "Landsat").replace("Public domain", "Dominio público").split(" · ")
+    url = parts.pop() if parts[-1].startswith("https://") else None
+    if parts[0].startswith("File:") and len(parts) >= 3:
+        parts.pop(0)
+    run = p.add_run(" · ".join(parts) + ("   ·   " if url else ""))
+    run.font.size = Pt(9)
+    run.font.color.rgb = RGBColor(77, 94, 109)
+    if url:
+        link = OxmlElement("w:hyperlink")
+        link.set(qn("r:id"), p.part.relate_to(url, RT.HYPERLINK, is_external=True))
+        source = p.add_run("Fuente de la imagen")
+        source.font.size = Pt(9)
+        source.font.color.rgb = RGBColor(29, 88, 128)
+        source.underline = True
+        link.append(source._r)
+        p._p.append(link)
 
 
 def _build_table(doc, lines: list[str], pal: dict):
@@ -384,21 +383,27 @@ def _build_table(doc, lines: list[str], pal: dict):
     for line in lines:
         if line.startswith("|") and line.endswith("|"):
             cells = [c.strip() for c in line.strip("|").split("|")]
-            rows_data.append(cells)
+            if not all(re.fullmatch(r":?-+:?", c) for c in cells):
+                rows_data.append(cells)
 
     if not rows_data:
         return
 
     num_cols = max(len(r) for r in rows_data)
     table = doc.add_table(rows=len(rows_data), cols=num_cols)
-    table.style = "Table Grid"
+    table.style = "Normal Table"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
 
     for row_idx, row_data in enumerate(rows_data):
+        props = table.rows[row_idx]._tr.get_or_add_trPr()
+        props.append(parse_xml(f'<w:cantSplit {nsdecls("w")}/>'))
+        if row_idx == 0:
+            props.append(parse_xml(f'<w:tblHeader {nsdecls("w")}/>'))
         for col_idx in range(num_cols):
             cell = table.cell(row_idx, col_idx)
             cell_text = row_data[col_idx] if col_idx < len(row_data) else ""
-            cell.paragraphs[0].clear()
+            cell.paragraphs[0].paragraph_format.space_before = Pt(6)
+            cell.paragraphs[0].paragraph_format.space_after = Pt(6)
             run = cell.paragraphs[0].add_run(cell_text)
 
             if row_idx == 0:
@@ -473,251 +478,32 @@ def _parse_slides_from_content(content: str) -> list[dict]:
     return slides
 
 
-def _design_ppt(content: str, title: str, palette: str, player=None, speak=None) -> str:
-    try:
-        from pptx import Presentation
-        from pptx.util import Inches, Pt
-        from pptx.dml.color import RGBColor
-        from pptx.enum.text import PP_ALIGN
-    except ImportError:
-        raise ImportError("python-pptx no esta instalado. Ejecuta: pip install python-pptx")
+def _hex_to_rgb(value):
+    return tuple(bytes.fromhex(value.lstrip("#")))
 
-    from .utils_diseno import buscar_y_descargar_imagen, analizar_paleta_y_brillo
 
-    def _overlay(slide):
-        from pptx.oxml.ns import qn
-
-        ov = slide.shapes.add_shape(1, 0, 0, prs.slide_width, prs.slide_height)
-        ov.fill.solid()
-        ov.fill.fore_color.rgb = RGBColor(0, 0, 0)
-        ov.line.fill.background()
-        sp_el = ov._element
-        sf = sp_el.find('.//' + qn('a:solidFill'))
-        if sf is not None:
-            srgb = sf.find(qn('a:srgbClr'))
-            if srgb is not None:
-                alpha_attr = qn('a:alpha')
-                srgb.set(alpha_attr, '50000')
-        else:
-            srgb = sp_el.find('.//' + qn('a:srgbClr'))
-            if srgb is not None:
-                srgb.set(qn('a:alpha'), '50000')
-        return ov
-
+def _design_ppt(content: str, title: str, palette: str, player=None, speak=None, images=None) -> str:
+    from .presentation_layout import render
+    images = images or DocumentImages("web", player.write_log)
     _ensure_folder()
-    pal = PALETTES.get(palette, PALETTES["moderno"])
-    filename = f"Agata_{title.replace(' ', '_')[:40]}_{uuid.uuid4().hex[:6]}.pptx"
-    filepath = AGATA_FOLDER / filename
-
-    prs = Presentation()
-    prs.slide_width = Inches(13.333)
-    prs.slide_height = Inches(7.5)
-
-    slides_data = _parse_slides_from_content(content)
-
-    if not slides_data:
-        slides_data = [{"title": title, "keyword": f"{title} technology abstract", "text": content}]
-
-    # ── SLIDE 0: TITLE SLIDE ──
-    if speak:
-        pass
-    title_keyword = f"{title} abstract technology background"
-    title_image = buscar_y_descargar_imagen(title_keyword)
-    title_info = analizar_paleta_y_brillo(title_image) if title_image else {
-        "accent": _hex_to_rgb(pal["accent"]),
-        "text_main": _hex_to_rgb(pal["light"]),
-        "text_secondary": _hex_to_rgb(pal["light"]),
-        "is_background_light": False,
-    }
-
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if title_image:
-        slide.shapes.add_picture(title_image, 0, 0, prs.slide_width, prs.slide_height)
-
-    if not title_image or title_info["is_background_light"]:
-        _overlay(slide)
-
-    txBox = slide.shapes.add_textbox(Inches(1.5), Inches(2), Inches(10), Inches(2))
-    tf = txBox.text_frame
-    p = tf.paragraphs[0]
-    p.text = title.upper()
-    p.font.size = Pt(44)
-    p.font.bold = True
-    p.font.color.rgb = RGBColor(*title_info["text_main"])
-    p.font.name = "Calibri Light"
-    p.alignment = PP_ALIGN.CENTER
-
-    sub_box = slide.shapes.add_textbox(Inches(1.5), Inches(4.2), Inches(10), Inches(1))
-    sub_tf = sub_box.text_frame
-    sp = sub_tf.paragraphs[0]
-    sp.text = "Disenado por Agata"
-    sp.font.size = Pt(18)
-    sp.font.color.rgb = RGBColor(*title_info["accent"])
-    sp.font.italic = True
-    sp.alignment = PP_ALIGN.CENTER
-
-    line_shape = slide.shapes.add_shape(
-        1, Inches(5), Inches(3.5), Inches(3), Inches(0.03)
-    )
-    line_shape.fill.solid()
-    line_shape.fill.fore_color.rgb = RGBColor(*title_info["accent"])
-    line_shape.line.fill.background()
-
-    # ── CONTENT SLIDES ──
-    for slide_idx, sd in enumerate(slides_data):
-        if speak and slide_idx % 3 == 0:
-            pass
-
-        player.write_log(f"[Agata] Buscando imagen para: {sd['keyword'][:60]}")
-        img_path = buscar_y_descargar_imagen(sd["keyword"])
-        info_color = analizar_paleta_y_brillo(img_path) if img_path else {
-            "accent": _hex_to_rgb(pal["accent"]),
-            "text_main": _hex_to_rgb(pal["dark"]),
-            "text_secondary": (100, 100, 100),
-            "is_background_light": True,
-        }
-
-        slide = prs.slides.add_slide(prs.slide_layouts[6])
-
-        if img_path:
-            slide.shapes.add_picture(img_path, 0, 0, prs.slide_width, prs.slide_height)
-
-        has_text_color = info_color["text_main"]
-
-        if not img_path or info_color["is_background_light"]:
-            _overlay(slide)
-            if not img_path:
-                has_text_color = _hex_to_rgb(pal["light"])
-                info_color["accent"] = _hex_to_rgb(pal["accent"])
-                info_color["text_secondary"] = (180, 180, 180)
-
-        lines = sd["text"].strip().split("\n")
-        y_pos = 1.0 if len(lines) < 6 else 0.5
-
-        has_title = False
-        for line in lines:
-            line = line.strip()
-            if not line:
-                y_pos += 0.3
-                continue
-
-            if (line.startswith("## ") or line.startswith("# ")) and not has_title:
-                heading_text = re.sub(r"^#+\s*", "", line)
-                heading_text = re.sub(r"\s*\[keyword:.*?\]", "", heading_text, flags=re.IGNORECASE).strip()
-                tb = slide.shapes.add_textbox(Inches(1), Inches(y_pos), Inches(11.3), Inches(1))
-                ttf = tb.text_frame
-                tp = ttf.paragraphs[0]
-                tp.text = heading_text
-                tp.font.size = Pt(32)
-                tp.font.bold = True
-                tp.font.color.rgb = RGBColor(*info_color["accent"])
-                tp.font.name = "Calibri Light"
-                tp.alignment = PP_ALIGN.LEFT
-                y_pos += 1.2
-                has_title = True
-
-            elif line.startswith("- "):
-                bullet = line[2:]
-                tb = slide.shapes.add_textbox(Inches(1.5), Inches(y_pos), Inches(10.3), Inches(0.5))
-                ttf = tb.text_frame
-                tp = ttf.paragraphs[0]
-                tp.text = f"   {bullet}"
-                tp.font.size = Pt(16)
-                tp.font.color.rgb = RGBColor(*has_text_color)
-                tp.font.name = "Calibri"
-                y_pos += 0.55
-
-            elif line.startswith("**") and line.endswith("**"):
-                highlight = line.strip("*")
-                tb = slide.shapes.add_textbox(Inches(1), Inches(y_pos), Inches(11.3), Inches(0.6))
-                ttf = tb.text_frame
-                tp = ttf.paragraphs[0]
-                tp.text = highlight
-                tp.font.size = Pt(20)
-                tp.font.bold = True
-                tp.font.color.rgb = RGBColor(*info_color["accent"])
-                tp.font.name = "Calibri"
-                tp.alignment = PP_ALIGN.LEFT
-                y_pos += 0.8
-
-            else:
-                tb = slide.shapes.add_textbox(Inches(1), Inches(y_pos), Inches(11.3), Inches(0.5))
-                ttf = tb.text_frame
-                tp = ttf.paragraphs[0]
-                tp.text = line[:200]
-                tp.font.size = Pt(16)
-                tp.font.color.rgb = RGBColor(*has_text_color)
-                tp.font.name = "Calibri"
-                y_pos += 0.55
-
-        num_box = slide.shapes.add_textbox(Inches(12), Inches(7), Inches(1), Inches(0.4))
-        ntf = num_box.text_frame
-        np = ntf.paragraphs[0]
-        np.text = str(slide_idx + 2)
-        np.font.size = Pt(10)
-        np.font.color.rgb = RGBColor(*info_color["text_secondary"])
-        np.alignment = PP_ALIGN.RIGHT
-
-    # ── CLOSING SLIDE ──
-    closing_keyword = "thank you elegant background"
-    closing_image = buscar_y_descargar_imagen(closing_keyword)
-    closing_info = analizar_paleta_y_brillo(closing_image) if closing_image else {
-        "accent": _hex_to_rgb(pal["secondary"]),
-        "text_main": _hex_to_rgb(pal["light"]),
-        "text_secondary": (180, 180, 180),
-        "is_background_light": False,
-    }
-
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if closing_image:
-        slide.shapes.add_picture(closing_image, 0, 0, prs.slide_width, prs.slide_height)
-
-    if not closing_image or closing_info["is_background_light"]:
-        _overlay(slide)
-
-    thanks_box = slide.shapes.add_textbox(Inches(1.5), Inches(2.5), Inches(10), Inches(2))
-    tf = thanks_box.text_frame
-    tp = tf.paragraphs[0]
-    tp.text = "Gracias"
-    tp.font.size = Pt(52)
-    tp.font.bold = True
-    tp.font.color.rgb = RGBColor(*closing_info["text_main"])
-    tp.font.name = "Calibri Light"
-    tp.alignment = PP_ALIGN.CENTER
-
-    agata_box = slide.shapes.add_textbox(Inches(1.5), Inches(4.5), Inches(10), Inches(1))
-    atf = agata_box.text_frame
-    ap = atf.paragraphs[0]
-    ap.text = "Disenado con amor por Agata  |  JARVIS Industries"
-    ap.font.size = Pt(16)
-    ap.font.color.rgb = RGBColor(*closing_info["accent"])
-    ap.font.italic = True
-    ap.alignment = PP_ALIGN.CENTER
-
-    prs.save(str(filepath))
+    filepath = AGATA_FOLDER / f"Agata_{safe_name(title)}_{uuid.uuid4().hex[:6]}.pptx"
+    metadata = {}
+    def extract(match):
+        metadata[match[1].lower()] = match[2].strip()
+        return ""
+    content = re.sub(r"(?im)^\[(cover|closing|summary): *([^\]\n]+)\] *$", extract, content)
+    items = _parse_slides_from_content(content.strip())
+    if not items:
+        raise ValueError("No se recibió contenido para la presentación.")
+    items[0].update(metadata)
+    render(title, items, PALETTES[palette], images, filepath)
     return str(filepath)
 
 
-def _hex_to_rgb(h: str) -> tuple:
-    h = h.lstrip("#")
-    return tuple(int(h[i : i + 2], 16) for i in (0, 2, 4))
-
-
-def agata_create(parameters: dict, player=None, speak=None):
-    doc_type = parameters.get("type", "word").lower()
-    title = parameters.get("title", "Documento Agata")
-    topic = parameters.get("topic", "")
-    palette = parameters.get("palette", "elegant")
-    api_key = parameters.get("api_key", "")
-
-    if doc_type not in ("word", "ppt"):
-        doc_type = "word"
-
-    if not topic:
-        return "Necesito un tema (topic) para crear el documento. Por favor, dime de que quieres que trate."
-
-    player.write_log(f"[Agata] Creando {doc_type.upper()}: {title}")
-
+def write_content(request, doc_type, draft):
+    title, topic = request["title"], request["topic"]
+    if draft:
+        topic += "\nResume este borrador sin añadir datos nuevos:\n" + draft
     prompt = (
         f"Crea contenido profesional y bien estructurado para un {'documento Word' if doc_type == 'word' else 'presentacion PowerPoint'} "
         f"titulado '{title}' sobre el tema: {topic}.\n\n"
@@ -725,13 +511,13 @@ def agata_create(parameters: dict, player=None, speak=None):
     if doc_type == "word":
         prompt += (
             "Formato del contenido (usa estos marcadores para elementos especiales):\n\n"
-            "# Titulo Principal\n"
-            "Introduccion elegante y profesional (2-3 parrafos)\n\n"
+            "Omite el título, ya está en la plantilla.\n"
+            "Abre con un párrafo breve que explique la idea central. Inserta una foto relacionada justo después.\n\n"
             "## Seccion Principal\n"
             "Contenido detallado con datos relevantes y analisis profundo\n"
             "- Punto clave 1 con detalle\n"
             "- Punto clave 2 con detalle\n\n"
-            "Para insertar una imagen usa: [IMAGE: keyword en ingles]\n"
+            "Para insertar una imagen usa una línea independiente: [IMAGE: 1-3 palabras clave en inglés]\n"
             "Ejemplo: [IMAGE: data analysis dashboard]\n\n"
             "Para insertar una tabla usa:\n"
             "[TABLE]\n"
@@ -752,6 +538,12 @@ def agata_create(parameters: dict, player=None, speak=None):
         )
     else:
         prompt += (
+            "Empieza con tres líneas de metadatos, sin separador antes de la primera diapositiva:\n"
+            "[cover: búsqueda fotográfica breve en inglés, distinta a las demás]\n"
+            "[closing: fotografía panorámica del tema en inglés]\n"
+            "[summary: una conclusión concreta en español de hasta 110 caracteres]\n"
+            "Usa títulos breves y hasta 180 caracteres de desarrollo por diapositiva. "
+            "Busca fotografías sin texto, evita diagramas rotulados. "
             "Formato: crea contenido por diapositivas separadas por '---'.\n"
             "Para cada diapositiva:\n"
             "## Titulo de Diapositiva [keyword: terminos de busqueda en ingles]\n"
@@ -761,61 +553,47 @@ def agata_create(parameters: dict, player=None, speak=None):
             "- Punto clave 3\n"
             "Texto complementario breve\n\n"
             "IMPORTANTE: Despues de cada titulo de diapositiva, incluye SIEMPRE [keyword: ...] "
-            "con 2-4 palabras clave en INGLES que describan una imagen de fondo ideal para esa diapositiva. "
+            "con 1-3 palabras clave en INGLES que describan una imagen de fondo ideal para esa diapositiva. "
             "Ejemplo: ## Exploracion Espacial [keyword: mars rover space exploration]\n"
             "Incluye 5-8 diapositivas. Escribe todo en espanol, lenguaje profesional pero calido.\n"
             "IMPORTANTE: No incluyas tu proceso de pensamiento ni analisis. "
             "Empieza directamente con el contenido de la primera diapositiva."
         )
 
-    player.write_log("[Agata] Generando contenido con DeepSeek...")
-    content = _call_opencode(prompt, max_tokens=4000)
+    content = _call_opencode(prompt)
+    if not content.strip() or content.startswith(("[OpenCode", "[DeepSeek")):
+        content = _call_ollama(prompt)
+    if not content.strip() or content.startswith("[Ollama"):
+        content = _call_gemini_fast(prompt)
+    if not content or not content.strip() or content.startswith("[Gemini"):
+        raise RuntimeError(content or "Gemini devolvió una respuesta vacía.")
+    return content
 
-    if content.startswith("[OpenCode") or content.startswith("[DeepSeek"):
-        player.write_log(f"[Agata] OpenCode fallo: {content[:120]}. Usando Ollama (phi:2.7b)...")
-        if speak:
-            pass
-        content = _call_ollama(prompt, max_tokens=4000)
 
-    if content.startswith("[Ollama"):
-        player.write_log(f"[Agata] Ollama fallo: {content[:120]}. Usando Gemini...")
-        content = _call_gemini_fast(prompt, api_key)
-        if content.startswith("[Gemini"):
-            return f"No pude generar el contenido. Error: {content}"
-
-    player.write_log(f"[Agata] Disenando {doc_type.upper()} con paleta {palette}...")
-
-    try:
-        if doc_type == "word":
-            filepath = _design_word(content, title, palette, player, speak)
-        else:
-            filepath = _design_ppt(content, title, palette, player, speak)
-    except Exception as e:
-        return f"Error al crear el archivo: {str(e)[:200]}"
-
-    if os.path.exists(filepath):
-        size_kb = os.path.getsize(filepath) / 1024
-        result = (
-            f"Tu {'documento Word' if doc_type == 'word' else 'presentacion PowerPoint'} "
-            f"'{title}' esta listo!\n"
-            f"Archivo: {Path(filepath).name}\n"
-            f"Tamaño: {size_kb:.1f} KB\n"
-            f"Paleta: {palette}\n"
-            f"Ubicacion: OneDrive > Documenti"
-        )
-        player.write_log(f"[Agata] Listo: {Path(filepath).name} ({size_kb:.1f} KB)")
-
-        try:
-            os.startfile(filepath)
-        except Exception:
-            pass
-
-        if speak:
-            pass
-
-        return result
-    else:
-        return f"El archivo se creo pero no pude encontrarlo en: {filepath}"
+def agata_create(parameters, player=None, speak=None, report=None):
+    request = dict(parameters)
+    request.setdefault("type", "word")
+    request.setdefault("palette", "elegant")
+    if not request.get("topic", "").strip():
+        raise ValueError("Indica el tema del documento.")
+    request["title"] = request.get("title") or request["topic"][:60]
+    if request["type"] not in ("word", "ppt", "both"):
+        raise ValueError("Elige Word, PowerPoint o ambos.")
+    if request["palette"] not in PALETTES:
+        raise ValueError("Paletas disponibles: " + ", ".join(PALETTES))
+    report = report or player.write_log
+    services = {fmt: DocumentImages(request.get("image_mode", "web"), report)
+                for fmt in ("word", "ppt")}
+    from functools import partial
+    designers = {"word": partial(_design_word, player=player, images=services["word"]),
+                 "ppt": partial(_design_ppt, player=player, images=services["ppt"])}
+    result = run_project(request, write_content, designers, report)
+    missed = sum(service.missing for service in services.values())
+    if missed:
+        notice = f"Imágenes pendientes: {missed}. Revisa el registro de proveedores."
+        report(notice)
+        result += "\n" + notice
+    return result
 
 
 def list_palettes(parameters=None, player=None, speak=None):

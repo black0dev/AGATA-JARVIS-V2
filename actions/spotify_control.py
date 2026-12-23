@@ -3,8 +3,11 @@ import time
 import shutil
 import urllib.parse
 
-import pyautogui
-import pygetwindow as gw
+try:
+    import pygetwindow as gw
+    import pyautogui
+except (ImportError, NotImplementedError):
+    gw = None
 import pyperclip
 
 
@@ -128,6 +131,8 @@ def _play_via_spotify_uri(query: str) -> bool:
 
 
 def spotify_control(parameters: dict, player=None, speak=None) -> str:
+    if gw is None:
+        return "El control de ventanas de Spotify no está disponible en este sistema."
     action = parameters.get("action", "play")
     query = parameters.get("query", "")
 
