@@ -41,6 +41,7 @@ from actions.dev_agent         import dev_agent
 from actions.web_search        import web_search as web_search_action
 from actions.computer_control  import computer_control
 from actions.game_updater      import game_updater
+from agent.documents import DocumentJobs
 from actions.agata_creator      import agata_create, list_palettes
 from actions.spotify_control    import spotify_control
 from actions.system_monitor     import system_monitor
@@ -575,22 +576,27 @@ TOOL_DECLARATIONS = [
         }
     },
     {
+        "name": "document_status",
+        "description": "Consulta el progreso o las rutas finales del último proyecto de documentos.",
+        "parameters": {"type": "OBJECT", "properties": {}}
+    },
+    {
         "name": "agata_create",
         "description": (
-            "Creates beautifully designed Word documents or PowerPoint presentations. "
-            "ONLY use when Agata persona is active. "
-            "Generates content with DeepSeek/OpenCode AI and applies professional design. "
-            "Supports color palettes: elegant, pastel, corporativo, moderno, rosa, nordico."
+            "Crea Word, PowerPoint o ambos en segundo plano desde cualquier personalidad. "
+            "Deduce el título del tema. Pregunta solo si falta el tema."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "type": {"type": "STRING", "description": "word | ppt (default: word)"},
+                "type": {"type": "STRING", "description": "word (por defecto) | ppt | both (Word y PowerPoint juntos)"},
                 "title": {"type": "STRING", "description": "Document/presentation title"},
                 "topic": {"type": "STRING", "description": "Topic or description of content to generate"},
+                "image_mode": {"type": "STRING", "enum": ["web", "ai", "both", "none"],
+                    "description": "Por defecto web. Solo si se pide explícitamente: ai para generar con Gemini, both para buscar y generar si falla, none sin imágenes."},
                 "palette": {"type": "STRING", "description": "elegant | pastel | corporativo | moderno | rosa | nordico (default: elegant)"},
             },
-            "required": ["title", "topic"]
+            "required": ["topic"]
         }
     },
     {
@@ -882,6 +888,7 @@ TOOL_DECLARATIONS = [
 ]
 
 _CASUAL_TOOLS = {
+    "agata_create", "document_status", "list_palettes",
     "open_app", "web_search", "weather_report", "send_message", "reminder",
     "youtube_video", "screen_process", "save_memory", "toggle_panel", 
     "switch_persona", "shutdown_jarvis", "translator", "news", "recipes", 
@@ -889,7 +896,7 @@ _CASUAL_TOOLS = {
 }
 
 _AGATA_TOOLS = _CASUAL_TOOLS | {
-    "agata_create", "list_palettes", "file_converter", "pdf_tools"
+    "file_converter", "pdf_tools"
 }
 
 _JARVIS_TOOLS = _CASUAL_TOOLS | {
@@ -910,6 +917,7 @@ def _filter_tools_for_persona(persona: str) -> list[dict]:
 class JarvisLive:
 
     def __init__(self, ui: JarvisUI):
+        self.documents = DocumentJobs()
         self.ui             = ui
         self.session        = None
         self.audio_in_queue = None
@@ -990,6 +998,9 @@ class JarvisLive:
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
+        parts.append("Para Word o PowerPoint usa agata_create sin cambiar de personalidad. "
+                     "Si pide ambos, usa type=both en una sola llamada. Conserva los requisitos en topic. "
+                     "Para consultar avances o archivos usa document_status. No anuncies éxito antes de verificarlo.")
 
         tools = _filter_tools_for_persona(self._persona)
 
@@ -1088,6 +1099,7 @@ class JarvisLive:
             "toggle_panel":      self._h_toggle_panel,
             "switch_persona":    self._h_switch_persona,
             "agata_create":      self._h_agata_create,
+            "document_status":   self._h_document_status,
             "list_palettes":     self._h_list_palettes,
             "shutdown_jarvis":   self._h_shutdown,
             "system_monitor":    self._h_system_monitor,
@@ -1202,21 +1214,12 @@ class JarvisLive:
             return "Señor, Jarvis de vuelta. ¿Cómo está? Aquí estoy para lo que necesite."
 
     async def _h_agata_create(self, args, loop, _run):
-        args["api_key"] = get_api_key()
-        doc_type = args.get("type", "word")
-        title = args.get("title", "documento")
-        self.ui.write_log(f"[Agata] Iniciando {doc_type.upper()} '{title}' en segundo plano...")
+        if not args.get("topic", "").strip():
+            return "¿Sobre qué tema quieres el documento?"
+        return self.documents.start(args, agata_create, self.ui)
 
-        def _agata_thread():
-            try:
-                res = agata_create(parameters=args, player=self.ui, speak=self.speak)
-                if res and ("error" in str(res).lower() or "no pude" in str(res).lower()):
-                    self.ui.write_log(f"[Agata] ERROR: {res}")
-            except Exception as e:
-                self.ui.write_log(f"[Agata] EXCEPCION: {e}")
-
-        threading.Thread(target=_agata_thread, daemon=True).start()
-        return f"Creando {doc_type} '{title}' en segundo plano."
+    async def _h_document_status(self, args, loop, _run):
+        return self.documents.status
 
     async def _h_list_palettes(self, args, loop, _run):
         return list_palettes(player=self.ui) or "Hecho."

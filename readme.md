@@ -188,3 +188,19 @@ Licensed under **[Creative Commons BY-NC 4.0](https://creativecommons.org/licens
 
 Engineered by **BLACK0DEV** — building a real-world JARVIS-style assistant.
 ⭐ **Star the repository to support the journey.**
+
+## Proyectos de documentos con Jarvis o Ágata
+
+Prueba «Crea un Word y un PowerPoint sobre el ciclo del agua» y después «¿Cómo va mi documento?». La herramienta `agata_create` acepta `topic` y los campos opcionales `title`, `palette` y `type` (word, ppt o both). Con ambos formatos, el borrador de Word sirve de base para las diapositivas.
+
+La aplicación procesa un proyecto de documentos a la vez. Mantén la aplicación abierta hasta que termine. El registro muestra las rutas y los errores por formato. `document_status` conserva el último estado durante la sesión. La verificación comprueba que los archivos se pueden abrir y tienen contenido básico. Revisa personalmente la información y el diseño.
+
+En Linux se usa la carpeta Agata dentro de Documentos según XDG. Puedes definir `AGATA_DOCUMENTS_DIR` antes de iniciar la aplicación. El generador usa OpenCode si defines `OPENCODE_API_KEY`, con alternativas Ollama y Gemini. La redacción puede enviar el tema y el borrador a servicios externos. Las búsquedas de imágenes también usan Internet.
+
+Para ejecutar las pruebas sin llamar a proveedores, instala python-docx, python-pptx, requests, Pillow, colorthief y duckduckgo-search en un entorno virtual y ejecuta `python -m unittest discover -s tests`.
+
+### Imágenes de Word y PowerPoint
+
+Pide «con imágenes de Internet» (web, predeterminado), «con imágenes de IA» (ai), «busca en Internet y si falla genera con IA» (both) o «sin imágenes» (none). La opción se indica por voz o texto. En web se consulta Wikimedia Commons y luego Pexels y Pixabay si se han configurado las variables PEXELS_API_KEY y PIXABAY_API_KEY. Para IA se usa la clave Gemini configurada y AGATA_IMAGE_MODEL permite elegir modelo. La generación puede consumir cuota o tener coste.
+
+La caché se guarda en ~/.cache/agata/images por proveedor y consulta. Los archivos incluyen créditos. Comprueba la pertinencia de las imágenes y las condiciones de cada fuente antes de publicar. El registro indica las búsquedas fallidas y el documento puede completarse sin alguna imagen.
